@@ -21,6 +21,7 @@ import java.util.List;
 import org.flowable.common.engine.api.delegate.event.FlowableEngineEventType;
 import org.flowable.common.engine.api.delegate.event.FlowableEventDispatcher;
 import org.flowable.common.engine.impl.calendar.BusinessCalendar;
+import org.flowable.common.engine.impl.Page;
 import org.flowable.common.engine.impl.persistence.entity.ByteArrayRef;
 import org.flowable.job.api.Job;
 import org.flowable.job.service.JobServiceConfiguration;
@@ -195,6 +196,11 @@ public class TimerJobEntityManagerImpl
 
         // Delete ByteArrays related with timer jobs
         bulkDeleteByteArraysById(byteArrayIdsToDelete);
+    }
+
+    @Override
+    public List<TimerJobEntity> findAndLockJobsToExecute(List<String> enabledCategories, Page page, String lockOwner, Date lockExpirationTime) {
+        return dataManager.findAndLockJobsToExecute(enabledCategories, page, lockOwner, lockExpirationTime);
     }
 
     protected TimerJobEntity createTimer(JobEntity te) {

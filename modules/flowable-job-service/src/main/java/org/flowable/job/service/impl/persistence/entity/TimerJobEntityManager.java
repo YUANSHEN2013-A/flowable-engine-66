@@ -12,8 +12,10 @@
  */
 package org.flowable.job.service.impl.persistence.entity;
 
+import java.util.Date;
 import java.util.List;
 
+import org.flowable.common.engine.impl.Page;
 import org.flowable.common.engine.impl.persistence.entity.EntityManager;
 import org.flowable.job.api.Job;
 import org.flowable.job.service.impl.JobQueryImpl;
@@ -79,5 +81,18 @@ public interface TimerJobEntityManager extends JobInfoEntityManager<TimerJobEnti
     TimerJobEntity createAndCalculateNextTimer(JobEntity timerEntity, VariableScope variableScope);
 
     void bulkDeleteTimerJobsWithoutRevisionCheck(List<TimerJobEntity> timerJobEntities);
+
+    /**
+     * Atomically finds and locks timer jobs for execution.
+     * This method prevents race conditions when multiple executors compete for the same jobs
+     * by using an atomic UPDATE with WHERE clause to ensure only unlocked jobs are locked.
+     * 
+     * @param enabledCategories job categories to filter
+     * @param page pagination info
+     * @param lockOwner the identifier of the executor acquiring the jobs
+     * @param lockExpirationTime when the lock should expire
+     * @return list of jobs that were successfully acquired and locked
+     */
+    List<TimerJobEntity> findAndLockJobsToExecute(List<String> enabledCategories, Page page, String lockOwner, Date lockExpirationTime);
 
 }

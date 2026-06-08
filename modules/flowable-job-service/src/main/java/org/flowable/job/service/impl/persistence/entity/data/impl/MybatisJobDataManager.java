@@ -12,6 +12,7 @@
  */
 package org.flowable.job.service.impl.persistence.entity.data.impl;
 
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -158,6 +159,30 @@ public class MybatisJobDataManager extends AbstractDataManager<JobEntity> implem
         } else {
             bulkDelete("deleteJobsByExecutionId", jobsByExecutionIdMatcher, executionId);
         }
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public List<JobEntity> findAndLockJobsToExecute(List<String> enabledCategories, Page page, String lockOwner, Date lockExpirationTime) {
+        HashMap<String, Object> params = new HashMap<>();
+        params.put("jobExecutionScope", jobServiceConfiguration.getJobExecutionScope());
+        params.put("lockOwner", lockOwner);
+        params.put("lockExpirationTime", lockExpirationTime);
+        
+        if (enabledCategories != null && enabledCategories.size() > 0) {
+            params.put("enabledCategories", enabledCategories);
+        }
+        
+        ListQueryParameterObject listQueryParameterObject = new ListQueryParameterObject(params, page.getFirstResult(), page.getMaxResults());
+        listQueryParameterObject.setIgnoreOrderBy();
+        
+        int lockedCount = getDbSqlSession().directUpdate("atomicLockJobs", listQueryParameterObject);
+        
+        if (lockedCount == 0) {
+            return new ArrayList<>();
+        }
+        
+        return getDbSqlSession().selectList("selectLockedJobsByOwner", listQueryParameterObject);
     }
 
     @Override

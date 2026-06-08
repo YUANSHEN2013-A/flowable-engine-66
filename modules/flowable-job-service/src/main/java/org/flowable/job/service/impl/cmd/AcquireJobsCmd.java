@@ -12,6 +12,7 @@
  */
 package org.flowable.job.service.impl.cmd;
 
+import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.GregorianCalendar;
 import java.util.List;
@@ -49,25 +50,27 @@ public class AcquireJobsCmd implements Command<List<? extends JobInfoEntity>> {
     public List<? extends JobInfoEntity> execute(CommandContext commandContext) {
         int maxResults = Math.min(remainingCapacity, asyncExecutor.getMaxAsyncJobsDuePerAcquisition());
         List<String> enabledCategories = asyncExecutor.getJobServiceConfiguration().getEnabledJobCategories();
-        List<? extends JobInfoEntity> jobs = jobEntityManager.findJobsToExecute(enabledCategories, new Page(0, maxResults));
-
-        for (JobInfoEntity job : jobs) {
-            lockJob(job, asyncExecutor.getAsyncJobLockTimeInMillis(), asyncExecutor.getJobServiceConfiguration());
-        }
+        
+        // Atomically acquire and lock jobs to prevent race conditions
+        // when multiple Async Executors compete for the same jobs
+        String lockOwner = asyncExecutor.getLockOwner();
+        java.util.Date lockExpirationTime = calculateLockExpirationTime();
+        
+        List<? extends JobInfoEntity> jobs = jobEntityManager.findAndLockJobsToExecute(
+            enabledCategories, 
+            new Page(0, maxResults),
+            lockOwner,
+            lockExpirationTime
+        );
 
         return jobs;
     }
 
-    protected void lockJob(JobInfoEntity job, int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
-        GregorianCalendar gregorianCalendar = calculateLockExpirationTime(lockTimeInMillis, jobServiceConfiguration);
-        job.setLockOwner(asyncExecutor.getLockOwner());
-        job.setLockExpirationTime(gregorianCalendar.getTime());
-    }
-
-    protected GregorianCalendar calculateLockExpirationTime(int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
+    protected java.util.Date calculateLockExpirationTime() {
+        int lockTimeInMillis = asyncExecutor.getAsyncJobLockTimeInMillis();
         GregorianCalendar gregorianCalendar = new GregorianCalendar();
-        gregorianCalendar.setTime(jobServiceConfiguration.getClock().getCurrentTime());
+        gregorianCalendar.setTime(asyncExecutor.getJobServiceConfiguration().getClock().getCurrentTime());
         gregorianCalendar.add(Calendar.MILLISECOND, lockTimeInMillis);
-        return gregorianCalendar;
+        return gregorianCalendar.getTime();
     }
 }

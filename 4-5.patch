@@ -1,0 +1,421 @@
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireJobsCmd.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireJobsCmd.java
+index 24010f16b1..88e5ba9ffa 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireJobsCmd.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireJobsCmd.java
+@@ -12,6 +12,7 @@
+  */
+ package org.flowable.job.service.impl.cmd;
+ 
++import java.util.ArrayList;
+ import java.util.Calendar;
+ import java.util.GregorianCalendar;
+ import java.util.List;
+@@ -49,25 +50,27 @@ public class AcquireJobsCmd implements Command<List<? extends JobInfoEntity>> {
+     public List<? extends JobInfoEntity> execute(CommandContext commandContext) {
+         int maxResults = Math.min(remainingCapacity, asyncExecutor.getMaxAsyncJobsDuePerAcquisition());
+         List<String> enabledCategories = asyncExecutor.getJobServiceConfiguration().getEnabledJobCategories();
+-        List<? extends JobInfoEntity> jobs = jobEntityManager.findJobsToExecute(enabledCategories, new Page(0, maxResults));
+-
+-        for (JobInfoEntity job : jobs) {
+-            lockJob(job, asyncExecutor.getAsyncJobLockTimeInMillis(), asyncExecutor.getJobServiceConfiguration());
+-        }
++        
++        // Atomically acquire and lock jobs to prevent race conditions
++        // when multiple Async Executors compete for the same jobs
++        String lockOwner = asyncExecutor.getLockOwner();
++        java.util.Date lockExpirationTime = calculateLockExpirationTime();
++        
++        List<? extends JobInfoEntity> jobs = jobEntityManager.findAndLockJobsToExecute(
++            enabledCategories, 
++            new Page(0, maxResults),
++            lockOwner,
++            lockExpirationTime
++        );
+ 
+         return jobs;
+     }
+ 
+-    protected void lockJob(JobInfoEntity job, int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
+-        GregorianCalendar gregorianCalendar = calculateLockExpirationTime(lockTimeInMillis, jobServiceConfiguration);
+-        job.setLockOwner(asyncExecutor.getLockOwner());
+-        job.setLockExpirationTime(gregorianCalendar.getTime());
+-    }
+-
+-    protected GregorianCalendar calculateLockExpirationTime(int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
++    protected java.util.Date calculateLockExpirationTime() {
++        int lockTimeInMillis = asyncExecutor.getAsyncJobLockTimeInMillis();
+         GregorianCalendar gregorianCalendar = new GregorianCalendar();
+-        gregorianCalendar.setTime(jobServiceConfiguration.getClock().getCurrentTime());
++        gregorianCalendar.setTime(asyncExecutor.getJobServiceConfiguration().getClock().getCurrentTime());
+         gregorianCalendar.add(Calendar.MILLISECOND, lockTimeInMillis);
+-        return gregorianCalendar;
++        return gregorianCalendar.getTime();
+     }
+ }
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireTimerJobsCmd.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireTimerJobsCmd.java
+index aa595e3bd1..45fd8a068a 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireTimerJobsCmd.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireTimerJobsCmd.java
+@@ -39,32 +39,28 @@ public class AcquireTimerJobsCmd implements Command<List<TimerJobEntity>> {
+     public List<TimerJobEntity> execute(CommandContext commandContext) {
+         JobServiceConfiguration jobServiceConfiguration = asyncExecutor.getJobServiceConfiguration();
+         List<String> enabledCategories = jobServiceConfiguration.getEnabledJobCategories();
++        
++        // Atomically acquire and lock timer jobs to prevent race conditions
++        String lockOwner = asyncExecutor.getLockOwner();
++        java.util.Date lockExpirationTime = calculateLockExpirationTime();
++        
+         List<TimerJobEntity> timerJobs = jobServiceConfiguration.getTimerJobEntityManager()
+-            .findJobsToExecute(enabledCategories, new Page(0, asyncExecutor.getMaxTimerJobsPerAcquisition()));
+-
+-        for (TimerJobEntity job : timerJobs) {
+-            lockJob(commandContext, job, asyncExecutor.getTimerLockTimeInMillis(), jobServiceConfiguration);
+-        }
++            .findAndLockJobsToExecute(
++                enabledCategories, 
++                new Page(0, asyncExecutor.getMaxTimerJobsPerAcquisition()),
++                lockOwner,
++                lockExpirationTime
++            );
+ 
+         return timerJobs;
+     }
+ 
+-    protected void lockJob(CommandContext commandContext, TimerJobEntity job, int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
+-
+-        // This will use the regular updates flush in the DbSqlSession
+-        // This will trigger an optimistic locking exception when two concurrent executors
+-        // try to lock, as the revision will not match.
+-
+-        GregorianCalendar jobExpirationTime = calculateLockExpirationTime(lockTimeInMillis, jobServiceConfiguration);
+-        job.setLockOwner(asyncExecutor.getLockOwner());
+-        job.setLockExpirationTime(jobExpirationTime.getTime());
+-    }
+-
+-    protected GregorianCalendar calculateLockExpirationTime(int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
++    protected java.util.Date calculateLockExpirationTime() {
++        int lockTimeInMillis = asyncExecutor.getTimerLockTimeInMillis();
+         GregorianCalendar gregorianCalendar = new GregorianCalendar();
+-        gregorianCalendar.setTime(jobServiceConfiguration.getClock().getCurrentTime());
++        gregorianCalendar.setTime(asyncExecutor.getJobServiceConfiguration().getClock().getCurrentTime());
+         gregorianCalendar.add(Calendar.MILLISECOND, lockTimeInMillis);
+-        return gregorianCalendar;
++        return gregorianCalendar.getTime();
+     }
+ 
+ }
+\ No newline at end of file
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManager.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManager.java
+index 6b188c148f..9181edf988 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManager.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManager.java
+@@ -63,6 +63,19 @@ public interface JobInfoEntityManager <T extends JobInfoEntity> extends EntityMa
+         return jobs;
+     }
+ 
++    /**
++     * Atomically finds and locks jobs for execution.
++     * This method prevents race conditions when multiple executors compete for the same jobs
++     * by using an atomic UPDATE with WHERE clause to ensure only unlocked jobs are locked.
++     * 
++     * @param enabledCategories job categories to filter
++     * @param page pagination info
++     * @param lockOwner the identifier of the executor acquiring the jobs
++     * @param lockExpirationTime when the lock should expire
++     * @return list of jobs that were successfully acquired and locked
++     */
++    List<T> findAndLockJobsToExecute(List<String> enabledCategories, Page page, String lockOwner, Date lockExpirationTime);
++
+     void bulkUpdateJobLockWithoutRevisionCheck(List<T> jobEntities, String lockOwner, Date lockExpirationTime);
+ 
+ }
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManagerImpl.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManagerImpl.java
+index 46d7507f59..9b45b38bea 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManagerImpl.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManagerImpl.java
+@@ -68,4 +68,9 @@ public abstract class JobInfoEntityManagerImpl<T extends JobInfoEntity, DM exten
+         dataManager.updateJobTenantIdForDeployment(deploymentId, newTenantId);
+     }
+ 
++    @Override
++    public List<T> findAndLockJobsToExecute(List<String> enabledCategories, Page page, String lockOwner, Date lockExpirationTime) {
++        return dataManager.findAndLockJobsToExecute(enabledCategories, page, lockOwner, lockExpirationTime);
++    }
++
+ }
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/TimerJobEntityManager.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/TimerJobEntityManager.java
+index 1498724097..2969c6388d 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/TimerJobEntityManager.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/TimerJobEntityManager.java
+@@ -12,8 +12,10 @@
+  */
+ package org.flowable.job.service.impl.persistence.entity;
+ 
++import java.util.Date;
+ import java.util.List;
+ 
++import org.flowable.common.engine.impl.Page;
+ import org.flowable.common.engine.impl.persistence.entity.EntityManager;
+ import org.flowable.job.api.Job;
+ import org.flowable.job.service.impl.JobQueryImpl;
+@@ -80,4 +82,17 @@ public interface TimerJobEntityManager extends JobInfoEntityManager<TimerJobEnti
+ 
+     void bulkDeleteTimerJobsWithoutRevisionCheck(List<TimerJobEntity> timerJobEntities);
+ 
++    /**
++     * Atomically finds and locks timer jobs for execution.
++     * This method prevents race conditions when multiple executors compete for the same jobs
++     * by using an atomic UPDATE with WHERE clause to ensure only unlocked jobs are locked.
++     * 
++     * @param enabledCategories job categories to filter
++     * @param page pagination info
++     * @param lockOwner the identifier of the executor acquiring the jobs
++     * @param lockExpirationTime when the lock should expire
++     * @return list of jobs that were successfully acquired and locked
++     */
++    List<TimerJobEntity> findAndLockJobsToExecute(List<String> enabledCategories, Page page, String lockOwner, Date lockExpirationTime);
++
+ }
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/TimerJobEntityManagerImpl.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/TimerJobEntityManagerImpl.java
+index 720e31131c..2b1e8d0c58 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/TimerJobEntityManagerImpl.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/TimerJobEntityManagerImpl.java
+@@ -21,6 +21,7 @@ import java.util.List;
+ import org.flowable.common.engine.api.delegate.event.FlowableEngineEventType;
+ import org.flowable.common.engine.api.delegate.event.FlowableEventDispatcher;
+ import org.flowable.common.engine.impl.calendar.BusinessCalendar;
++import org.flowable.common.engine.impl.Page;
+ import org.flowable.common.engine.impl.persistence.entity.ByteArrayRef;
+ import org.flowable.job.api.Job;
+ import org.flowable.job.service.JobServiceConfiguration;
+@@ -197,6 +198,11 @@ public class TimerJobEntityManagerImpl
+         bulkDeleteByteArraysById(byteArrayIdsToDelete);
+     }
+ 
++    @Override
++    public List<TimerJobEntity> findAndLockJobsToExecute(List<String> enabledCategories, Page page, String lockOwner, Date lockExpirationTime) {
++        return dataManager.findAndLockJobsToExecute(enabledCategories, page, lockOwner, lockExpirationTime);
++    }
++
+     protected TimerJobEntity createTimer(JobEntity te) {
+         TimerJobEntity newTimerEntity = create();
+         newTimerEntity.setJobHandlerConfiguration(te.getJobHandlerConfiguration());
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/JobInfoDataManager.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/JobInfoDataManager.java
+index 57838cfd28..3bd692aee0 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/JobInfoDataManager.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/JobInfoDataManager.java
+@@ -35,4 +35,6 @@ public interface JobInfoDataManager<T extends JobInfoEntity> extends DataManager
+ 
+     void resetExpiredJob(String jobId);
+ 
++    List<T> findAndLockJobsToExecute(List<String> enabledCategories, Page page, String lockOwner, Date lockExpirationTime);
++
+ }
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisJobDataManager.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisJobDataManager.java
+index 0ba0f37383..24d7b3f8a2 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisJobDataManager.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisJobDataManager.java
+@@ -12,6 +12,7 @@
+  */
+ package org.flowable.job.service.impl.persistence.entity.data.impl;
+ 
++import java.util.ArrayList;
+ import java.util.Date;
+ import java.util.HashMap;
+ import java.util.List;
+@@ -160,6 +161,30 @@ public class MybatisJobDataManager extends AbstractDataManager<JobEntity> implem
+         }
+     }
+ 
++    @Override
++    @SuppressWarnings("unchecked")
++    public List<JobEntity> findAndLockJobsToExecute(List<String> enabledCategories, Page page, String lockOwner, Date lockExpirationTime) {
++        HashMap<String, Object> params = new HashMap<>();
++        params.put("jobExecutionScope", jobServiceConfiguration.getJobExecutionScope());
++        params.put("lockOwner", lockOwner);
++        params.put("lockExpirationTime", lockExpirationTime);
++        
++        if (enabledCategories != null && enabledCategories.size() > 0) {
++            params.put("enabledCategories", enabledCategories);
++        }
++        
++        ListQueryParameterObject listQueryParameterObject = new ListQueryParameterObject(params, page.getFirstResult(), page.getMaxResults());
++        listQueryParameterObject.setIgnoreOrderBy();
++        
++        int lockedCount = getDbSqlSession().directUpdate("atomicLockJobs", listQueryParameterObject);
++        
++        if (lockedCount == 0) {
++            return new ArrayList<>();
++        }
++        
++        return getDbSqlSession().selectList("selectLockedJobsByOwner", listQueryParameterObject);
++    }
++
+     @Override
+     protected IdGenerator getIdGenerator() {
+         return jobServiceConfiguration.getIdGenerator();
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisTimerJobDataManager.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisTimerJobDataManager.java
+index e1399764a2..8109bf63b9 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisTimerJobDataManager.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisTimerJobDataManager.java
+@@ -12,6 +12,7 @@
+  */
+ package org.flowable.job.service.impl.persistence.entity.data.impl;
+ 
++import java.util.ArrayList;
+ import java.util.Date;
+ import java.util.HashMap;
+ import java.util.List;
+@@ -200,6 +201,30 @@ public class MybatisTimerJobDataManager extends AbstractDataManager<TimerJobEnti
+         bulkDeleteEntities("deleteTimerJobs", timerJobEntities);
+     }
+ 
++    @Override
++    @SuppressWarnings("unchecked")
++    public List<TimerJobEntity> findAndLockJobsToExecute(List<String> enabledCategories, Page page, String lockOwner, Date lockExpirationTime) {
++        Map<String, Object> params = new HashMap<>();
++        params.put("jobExecutionScope", jobServiceConfiguration.getJobExecutionScope());
++        params.put("lockOwner", lockOwner);
++        params.put("lockExpirationTime", lockExpirationTime);
++        
++        if (enabledCategories != null && enabledCategories.size() > 0) {
++            params.put("enabledCategories", enabledCategories);
++        }
++        
++        ListQueryParameterObject listQueryParameterObject = new ListQueryParameterObject(params, page.getFirstResult(), page.getMaxResults());
++        listQueryParameterObject.setIgnoreOrderBy();
++        
++        int lockedCount = getDbSqlSession().directUpdate("atomicLockTimerJobs", listQueryParameterObject);
++        
++        if (lockedCount == 0) {
++            return new ArrayList<>();
++        }
++        
++        return getDbSqlSession().selectList("selectLockedTimerJobsByOwner", listQueryParameterObject);
++    }
++
+     @Override
+     protected IdGenerator getIdGenerator() {
+         return jobServiceConfiguration.getIdGenerator();
+diff --git a/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/Job.xml b/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/Job.xml
+index 4d0f07bcd6..6d6a1d0e9a 100755
+--- a/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/Job.xml
++++ b/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/Job.xml
+@@ -72,6 +72,57 @@
+         <if test="needsPaging">${limitAfter}</if>
+     </select>
+     
++    <update id="atomicLockJobs" parameterType="java.util.Map">
++        update ${prefix}ACT_RU_JOB 
++        set LOCK_OWNER_ = #{parameter.lockOwner, jdbcType=NVARCHAR}, 
++            LOCK_EXP_TIME_ = #{parameter.lockExpirationTime, jdbcType=TIMESTAMP},
++            REV_ = REV_ + 1
++        where ID_ IN (
++            <if test="needsPaging">${limitBefore}</if>
++            SELECT ID_ FROM (
++                SELECT RES.ID_
++                from ${prefix}ACT_RU_JOB RES
++                <where>
++                    <if test="parameter.jobExecutionScope == null">
++                        SCOPE_TYPE_ is null and LOCK_EXP_TIME_ is null
++                    </if>
++                    <if test="parameter.jobExecutionScope != null and parameter.jobExecutionScope != 'all'">
++                        SCOPE_TYPE_ = #{parameter.jobExecutionScope, jdbcType=NVARCHAR} and LOCK_EXP_TIME_ is null
++                    </if>
++                    <if test="parameter.jobExecutionScope != null and parameter.jobExecutionScope == 'all'">
++                        LOCK_EXP_TIME_ is null
++                    </if>
++                    <if test="parameter.enabledCategories != null">
++                        and CATEGORY_ in
++                        <foreach item="category" index="index" collection="parameter.enabledCategories" open="(" separator="," close=")">
++                            #{category, jdbcType=VARCHAR}
++                        </foreach>
++                    </if>
++                </where>
++                <if test="needsPaging">${limitBetween}</if>
++            ) AS subquery
++            <if test="needsPaging">${limitAfter}</if>
++        )
++        and LOCK_EXP_TIME_ is null
++    </update>
++    
++    <select id="selectLockedJobsByOwner" parameterType="org.flowable.common.engine.impl.db.ListQueryParameterObject" resultMap="jobResultMap">
++        <if test="needsPaging">${limitBefore}</if>
++        SELECT RES.* <if test="needsPaging">${limitBetween}</if>
++        from ${prefix}ACT_RU_JOB RES
++        <where>
++            LOCK_OWNER_ = #{parameter.lockOwner, jdbcType=NVARCHAR}
++            and LOCK_EXP_TIME_ is not null
++            <if test="parameter.enabledCategories != null">
++                and CATEGORY_ in
++                <foreach item="category" index="index" collection="parameter.enabledCategories" open="(" separator="," close=")">
++                    #{category, jdbcType=VARCHAR}
++                </foreach>
++            </if>
++        </where>
++        <if test="needsPaging">${limitAfter}</if>
++    </select>
++    
+     <select id="selectExpiredJobs" parameterType="org.flowable.common.engine.impl.db.ListQueryParameterObject" resultMap="jobResultMap">
+         <if test="needsPaging">${limitBefore}</if>
+         SELECT RES.* <if test="needsPaging">${limitBetween}</if>
+diff --git a/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/TimerJob.xml b/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/TimerJob.xml
+index d4a89627a3..0fd59cdfb3 100644
+--- a/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/TimerJob.xml
++++ b/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/TimerJob.xml
+@@ -306,6 +306,55 @@
+         <if test="needsPaging">${limitAfter}</if>
+     </select>
+ 
++    <update id="atomicLockTimerJobs" parameterType="java.util.Map">
++        update ${prefix}ACT_RU_TIMER_JOB 
++        set LOCK_OWNER_ = #{parameter.lockOwner, jdbcType=NVARCHAR}, 
++            LOCK_EXP_TIME_ = #{parameter.lockExpirationTime, jdbcType=TIMESTAMP},
++            REV_ = REV_ + 1
++        where ID_ IN (
++            <if test="needsPaging">${limitBefore}</if>
++            SELECT ID_ FROM (
++                SELECT RES.ID_
++                from ${prefix}ACT_RU_TIMER_JOB RES
++                where 
++                <if test="parameter.jobExecutionScope == null">
++                    SCOPE_TYPE_ is null
++                </if>
++                <if test="parameter.jobExecutionScope != null and parameter.jobExecutionScope != 'all'">
++                    SCOPE_TYPE_ = #{parameter.jobExecutionScope, jdbcType=NVARCHAR}
++                </if>
++                and DUEDATE_ &lt;= #{parameter.now, jdbcType=TIMESTAMP}
++                and LOCK_OWNER_ is null
++                <if test="parameter.enabledCategories != null">
++                    and CATEGORY_ in
++                    <foreach item="category" index="index" collection="parameter.enabledCategories" open="(" separator="," close=")">
++                        #{category, jdbcType=VARCHAR}
++                    </foreach>
++                </if>
++                <if test="needsPaging">${limitBetween}</if>
++            ) AS subquery
++            <if test="needsPaging">${limitAfter}</if>
++        )
++        and LOCK_OWNER_ is null
++    </update>
++
++    <select id="selectLockedTimerJobsByOwner" parameterType="org.flowable.common.engine.impl.db.ListQueryParameterObject" resultMap="jobResultMap">
++        <if test="needsPaging">${limitBefore}</if>
++        SELECT RES.* <if test="needsPaging">${limitBetween}</if>
++        from ${prefix}ACT_RU_TIMER_JOB RES
++        <where>
++            LOCK_OWNER_ = #{parameter.lockOwner, jdbcType=NVARCHAR}
++            and LOCK_EXP_TIME_ is not null
++            <if test="parameter.enabledCategories != null">
++                and CATEGORY_ in
++                <foreach item="category" index="index" collection="parameter.enabledCategories" open="(" separator="," close=")">
++                    #{category, jdbcType=VARCHAR}
++                </foreach>
++            </if>
++        </where>
++        <if test="needsPaging">${limitAfter}</if>
++    </select>
++
+     <select id="selectExpiredTimerJobs" parameterType="org.flowable.common.engine.impl.db.ListQueryParameterObject" resultMap="jobResultMap">
+         <if test="needsPaging">${limitBefore}</if>
+         SELECT RES.* <if test="needsPaging">${limitBetween}</if>

@@ -306,6 +306,55 @@
         <if test="needsPaging">${limitAfter}</if>
     </select>
 
+    <update id="atomicLockTimerJobs" parameterType="java.util.Map">
+        update ${prefix}ACT_RU_TIMER_JOB 
+        set LOCK_OWNER_ = #{parameter.lockOwner, jdbcType=NVARCHAR}, 
+            LOCK_EXP_TIME_ = #{parameter.lockExpirationTime, jdbcType=TIMESTAMP},
+            REV_ = REV_ + 1
+        where ID_ IN (
+            <if test="needsPaging">${limitBefore}</if>
+            SELECT ID_ FROM (
+                SELECT RES.ID_
+                from ${prefix}ACT_RU_TIMER_JOB RES
+                where 
+                <if test="parameter.jobExecutionScope == null">
+                    SCOPE_TYPE_ is null
+                </if>
+                <if test="parameter.jobExecutionScope != null and parameter.jobExecutionScope != 'all'">
+                    SCOPE_TYPE_ = #{parameter.jobExecutionScope, jdbcType=NVARCHAR}
+                </if>
+                and DUEDATE_ &lt;= #{parameter.now, jdbcType=TIMESTAMP}
+                and LOCK_OWNER_ is null
+                <if test="parameter.enabledCategories != null">
+                    and CATEGORY_ in
+                    <foreach item="category" index="index" collection="parameter.enabledCategories" open="(" separator="," close=")">
+                        #{category, jdbcType=VARCHAR}
+                    </foreach>
+                </if>
+                <if test="needsPaging">${limitBetween}</if>
+            ) AS subquery
+            <if test="needsPaging">${limitAfter}</if>
+        )
+        and LOCK_OWNER_ is null
+    </update>
+
+    <select id="selectLockedTimerJobsByOwner" parameterType="org.flowable.common.engine.impl.db.ListQueryParameterObject" resultMap="jobResultMap">
+        <if test="needsPaging">${limitBefore}</if>
+        SELECT RES.* <if test="needsPaging">${limitBetween}</if>
+        from ${prefix}ACT_RU_TIMER_JOB RES
+        <where>
+            LOCK_OWNER_ = #{parameter.lockOwner, jdbcType=NVARCHAR}
+            and LOCK_EXP_TIME_ is not null
+            <if test="parameter.enabledCategories != null">
+                and CATEGORY_ in
+                <foreach item="category" index="index" collection="parameter.enabledCategories" open="(" separator="," close=")">
+                    #{category, jdbcType=VARCHAR}
+                </foreach>
+            </if>
+        </where>
+        <if test="needsPaging">${limitAfter}</if>
+    </select>
+
     <select id="selectExpiredTimerJobs" parameterType="org.flowable.common.engine.impl.db.ListQueryParameterObject" resultMap="jobResultMap">
         <if test="needsPaging">${limitBefore}</if>
         SELECT RES.* <if test="needsPaging">${limitBetween}</if>

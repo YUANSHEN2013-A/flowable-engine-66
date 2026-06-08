@@ -39,32 +39,28 @@ public class AcquireTimerJobsCmd implements Command<List<TimerJobEntity>> {
     public List<TimerJobEntity> execute(CommandContext commandContext) {
         JobServiceConfiguration jobServiceConfiguration = asyncExecutor.getJobServiceConfiguration();
         List<String> enabledCategories = jobServiceConfiguration.getEnabledJobCategories();
+        
+        // Atomically acquire and lock timer jobs to prevent race conditions
+        String lockOwner = asyncExecutor.getLockOwner();
+        java.util.Date lockExpirationTime = calculateLockExpirationTime();
+        
         List<TimerJobEntity> timerJobs = jobServiceConfiguration.getTimerJobEntityManager()
-            .findJobsToExecute(enabledCategories, new Page(0, asyncExecutor.getMaxTimerJobsPerAcquisition()));
-
-        for (TimerJobEntity job : timerJobs) {
-            lockJob(commandContext, job, asyncExecutor.getTimerLockTimeInMillis(), jobServiceConfiguration);
-        }
+            .findAndLockJobsToExecute(
+                enabledCategories, 
+                new Page(0, asyncExecutor.getMaxTimerJobsPerAcquisition()),
+                lockOwner,
+                lockExpirationTime
+            );
 
         return timerJobs;
     }
 
-    protected void lockJob(CommandContext commandContext, TimerJobEntity job, int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
-
-        // This will use the regular updates flush in the DbSqlSession
-        // This will trigger an optimistic locking exception when two concurrent executors
-        // try to lock, as the revision will not match.
-
-        GregorianCalendar jobExpirationTime = calculateLockExpirationTime(lockTimeInMillis, jobServiceConfiguration);
-        job.setLockOwner(asyncExecutor.getLockOwner());
-        job.setLockExpirationTime(jobExpirationTime.getTime());
-    }
-
-    protected GregorianCalendar calculateLockExpirationTime(int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
+    protected java.util.Date calculateLockExpirationTime() {
+        int lockTimeInMillis = asyncExecutor.getTimerLockTimeInMillis();
         GregorianCalendar gregorianCalendar = new GregorianCalendar();
-        gregorianCalendar.setTime(jobServiceConfiguration.getClock().getCurrentTime());
+        gregorianCalendar.setTime(asyncExecutor.getJobServiceConfiguration().getClock().getCurrentTime());
         gregorianCalendar.add(Calendar.MILLISECOND, lockTimeInMillis);
-        return gregorianCalendar;
+        return gregorianCalendar.getTime();
     }
 
 }

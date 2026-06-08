@@ -68,4 +68,9 @@ public abstract class JobInfoEntityManagerImpl<T extends JobInfoEntity, DM exten
         dataManager.updateJobTenantIdForDeployment(deploymentId, newTenantId);
     }
 
+    @Override
+    public List<T> findAndLockJobsToExecute(List<String> enabledCategories, Page page, String lockOwner, Date lockExpirationTime) {
+        return dataManager.findAndLockJobsToExecute(enabledCategories, page, lockOwner, lockExpirationTime);
+    }
+
 }

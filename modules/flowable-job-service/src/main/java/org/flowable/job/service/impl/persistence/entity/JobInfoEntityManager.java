@@ -63,6 +63,19 @@ public interface JobInfoEntityManager <T extends JobInfoEntity> extends EntityMa
         return jobs;
     }
 
+    /**
+     * Atomically finds and locks jobs for execution.
+     * This method prevents race conditions when multiple executors compete for the same jobs
+     * by using an atomic UPDATE with WHERE clause to ensure only unlocked jobs are locked.
+     * 
+     * @param enabledCategories job categories to filter
+     * @param page pagination info
+     * @param lockOwner the identifier of the executor acquiring the jobs
+     * @param lockExpirationTime when the lock should expire
+     * @return list of jobs that were successfully acquired and locked
+     */
+    List<T> findAndLockJobsToExecute(List<String> enabledCategories, Page page, String lockOwner, Date lockExpirationTime);
+
     void bulkUpdateJobLockWithoutRevisionCheck(List<T> jobEntities, String lockOwner, Date lockExpirationTime);
 
 }
