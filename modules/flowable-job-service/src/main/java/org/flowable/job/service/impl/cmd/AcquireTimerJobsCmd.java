@@ -12,7 +12,9 @@
  */
 package org.flowable.job.service.impl.cmd;
 
+import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Date;
 import java.util.GregorianCalendar;
 import java.util.List;
 
@@ -22,6 +24,7 @@ import org.flowable.common.engine.impl.interceptor.CommandContext;
 import org.flowable.job.service.JobServiceConfiguration;
 import org.flowable.job.service.impl.asyncexecutor.AsyncExecutor;
 import org.flowable.job.service.impl.persistence.entity.TimerJobEntity;
+import org.flowable.job.service.impl.persistence.entity.TimerJobEntityManager;
 
 /**
  * @author Tijs Rademakers
@@ -39,25 +42,24 @@ public class AcquireTimerJobsCmd implements Command<List<TimerJobEntity>> {
     public List<TimerJobEntity> execute(CommandContext commandContext) {
         JobServiceConfiguration jobServiceConfiguration = asyncExecutor.getJobServiceConfiguration();
         List<String> enabledCategories = jobServiceConfiguration.getEnabledJobCategories();
-        List<TimerJobEntity> timerJobs = jobServiceConfiguration.getTimerJobEntityManager()
+        TimerJobEntityManager timerJobEntityManager = jobServiceConfiguration.getTimerJobEntityManager();
+        List<TimerJobEntity> timerJobs = timerJobEntityManager
             .findJobsToExecute(enabledCategories, new Page(0, asyncExecutor.getMaxTimerJobsPerAcquisition()));
 
+        List<TimerJobEntity> acquiredJobs = new ArrayList<>();
+        int lockTimeInMillis = asyncExecutor.getTimerLockTimeInMillis();
+        Date lockExpirationTime = calculateLockExpirationTime(lockTimeInMillis, jobServiceConfiguration).getTime();
+        String lockOwner = asyncExecutor.getLockOwner();
+
         for (TimerJobEntity job : timerJobs) {
-            lockJob(commandContext, job, asyncExecutor.getTimerLockTimeInMillis(), jobServiceConfiguration);
+            if (timerJobEntityManager.lockJobAtomically(job, lockOwner, lockExpirationTime)) {
+                job.setLockOwner(lockOwner);
+                job.setLockExpirationTime(lockExpirationTime);
+                acquiredJobs.add(job);
+            }
         }
 
-        return timerJobs;
-    }
-
-    protected void lockJob(CommandContext commandContext, TimerJobEntity job, int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
-
-        // This will use the regular updates flush in the DbSqlSession
-        // This will trigger an optimistic locking exception when two concurrent executors
-        // try to lock, as the revision will not match.
-
-        GregorianCalendar jobExpirationTime = calculateLockExpirationTime(lockTimeInMillis, jobServiceConfiguration);
-        job.setLockOwner(asyncExecutor.getLockOwner());
-        job.setLockExpirationTime(jobExpirationTime.getTime());
+        return acquiredJobs;
     }
 
     protected GregorianCalendar calculateLockExpirationTime(int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {

@@ -12,7 +12,9 @@
  */
 package org.flowable.job.service.impl.cmd;
 
+import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Date;
 import java.util.GregorianCalendar;
 import java.util.List;
 
@@ -46,22 +48,26 @@ public class AcquireJobsCmd implements Command<List<? extends JobInfoEntity>> {
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public List<? extends JobInfoEntity> execute(CommandContext commandContext) {
         int maxResults = Math.min(remainingCapacity, asyncExecutor.getMaxAsyncJobsDuePerAcquisition());
         List<String> enabledCategories = asyncExecutor.getJobServiceConfiguration().getEnabledJobCategories();
         List<? extends JobInfoEntity> jobs = jobEntityManager.findJobsToExecute(enabledCategories, new Page(0, maxResults));
 
+        List<JobInfoEntity> acquiredJobs = new ArrayList<>();
+        int lockTimeInMillis = asyncExecutor.getAsyncJobLockTimeInMillis();
+        Date lockExpirationTime = calculateLockExpirationTime(lockTimeInMillis, asyncExecutor.getJobServiceConfiguration()).getTime();
+        String lockOwner = asyncExecutor.getLockOwner();
+
         for (JobInfoEntity job : jobs) {
-            lockJob(job, asyncExecutor.getAsyncJobLockTimeInMillis(), asyncExecutor.getJobServiceConfiguration());
+            if (((JobInfoEntityManager<JobInfoEntity>) jobEntityManager).lockJobAtomically(job, lockOwner, lockExpirationTime)) {
+                job.setLockOwner(lockOwner);
+                job.setLockExpirationTime(lockExpirationTime);
+                acquiredJobs.add(job);
+            }
         }
 
-        return jobs;
-    }
-
-    protected void lockJob(JobInfoEntity job, int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
-        GregorianCalendar gregorianCalendar = calculateLockExpirationTime(lockTimeInMillis, jobServiceConfiguration);
-        job.setLockOwner(asyncExecutor.getLockOwner());
-        job.setLockExpirationTime(gregorianCalendar.getTime());
+        return acquiredJobs;
     }
 
     protected GregorianCalendar calculateLockExpirationTime(int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {

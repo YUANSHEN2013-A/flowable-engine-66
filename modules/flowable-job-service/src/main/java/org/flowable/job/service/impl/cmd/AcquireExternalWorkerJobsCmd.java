@@ -14,6 +14,7 @@ package org.flowable.job.service.impl.cmd;
 
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Date;
 import java.util.GregorianCalendar;
 import java.util.List;
 import java.util.Map;
@@ -29,7 +30,6 @@ import org.flowable.job.service.impl.AcquiredExternalWorkerJobImpl;
 import org.flowable.job.service.impl.ExternalWorkerJobAcquireBuilderImpl;
 import org.flowable.job.service.impl.persistence.entity.ExternalWorkerJobEntity;
 import org.flowable.job.service.impl.persistence.entity.ExternalWorkerJobEntityManager;
-import org.flowable.job.service.impl.persistence.entity.JobInfoEntity;
 
 /**
  * @author Filip Hrisafov
@@ -71,30 +71,32 @@ public class AcquireExternalWorkerJobsCmd implements Command<List<AcquiredExtern
         List<ExternalWorkerJobEntity> jobs = externalWorkerJobEntityManager.findExternalJobsToExecute(builder, numberOfJobs);
 
         int lockTimeInMillis = (int) builder.getLockDuration().abs().toMillis();
-        List<AcquiredExternalWorkerJob> acquiredJobs = new ArrayList<>(jobs.size());
-
-        for (ExternalWorkerJobEntity job : jobs) {
-            lockJob(commandContext, job, lockTimeInMillis);
-            Map<String, Object> variables = null;
-            if (internalJobManager != null) {
-                variables = internalJobManager.resolveVariablesForExternalWorkerJob(job);
-
-                if (job.isExclusive()) {
-                    internalJobManager.lockJobScope(job);
-                }
-            }
-
-            acquiredJobs.add(new AcquiredExternalWorkerJobImpl(job, variables));
-        }
-
-        return acquiredJobs;
-    }
-
-    protected void lockJob(CommandContext commandContext, JobInfoEntity job, int lockTimeInMillis) {
         GregorianCalendar gregorianCalendar = new GregorianCalendar();
         gregorianCalendar.setTime(jobServiceConfiguration.getClock().getCurrentTime());
         gregorianCalendar.add(Calendar.MILLISECOND, lockTimeInMillis);
-        job.setLockOwner(workerId);
-        job.setLockExpirationTime(gregorianCalendar.getTime());
+        Date lockExpirationTime = gregorianCalendar.getTime();
+        String lockOwner = workerId;
+
+        List<AcquiredExternalWorkerJob> acquiredJobs = new ArrayList<>(jobs.size());
+
+        for (ExternalWorkerJobEntity job : jobs) {
+            if (externalWorkerJobEntityManager.lockJobAtomically(job, lockOwner, lockExpirationTime)) {
+                job.setLockOwner(lockOwner);
+                job.setLockExpirationTime(lockExpirationTime);
+
+                Map<String, Object> variables = null;
+                if (internalJobManager != null) {
+                    variables = internalJobManager.resolveVariablesForExternalWorkerJob(job);
+
+                    if (job.isExclusive()) {
+                        internalJobManager.lockJobScope(job);
+                    }
+                }
+
+                acquiredJobs.add(new AcquiredExternalWorkerJobImpl(job, variables));
+            }
+        }
+
+        return acquiredJobs;
     }
 }

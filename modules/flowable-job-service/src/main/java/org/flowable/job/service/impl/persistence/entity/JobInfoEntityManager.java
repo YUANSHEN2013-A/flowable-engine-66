@@ -65,4 +65,6 @@ public interface JobInfoEntityManager <T extends JobInfoEntity> extends EntityMa
 
     void bulkUpdateJobLockWithoutRevisionCheck(List<T> jobEntities, String lockOwner, Date lockExpirationTime);
 
+    boolean lockJobAtomically(T job, String lockOwner, Date lockExpirationTime);
+
 }

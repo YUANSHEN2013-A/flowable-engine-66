@@ -196,6 +196,15 @@ public class MybatisTimerJobDataManager extends AbstractDataManager<TimerJobEnti
     }
 
     @Override
+    public boolean lockJobAtomically(String jobId, String lockOwner, Date lockExpirationTime) {
+        Map<String, Object> params = new HashMap<>(3);
+        params.put("id", jobId);
+        params.put("lockOwner", lockOwner);
+        params.put("lockExpirationTime", lockExpirationTime);
+        return getDbSqlSession().directUpdate("lockTimerJobAtomically", params) == 1;
+    }
+
+    @Override
     public void bulkDeleteWithoutRevision(List<TimerJobEntity> timerJobEntities) {
         bulkDeleteEntities("deleteTimerJobs", timerJobEntities);
     }

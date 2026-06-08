@@ -33,6 +33,8 @@ public interface JobInfoDataManager<T extends JobInfoEntity> extends DataManager
 
     void bulkUpdateJobLockWithoutRevisionCheck(List<T> jobEntities, String lockOwner, Date lockExpirationTime);
 
+    boolean lockJobAtomically(String jobId, String lockOwner, Date lockExpirationTime);
+
     void resetExpiredJob(String jobId);
 
 }

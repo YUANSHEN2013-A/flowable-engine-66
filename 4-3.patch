@@ -1,0 +1,392 @@
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireExternalWorkerJobsCmd.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireExternalWorkerJobsCmd.java
+index cf72f0bba4..37a9b81945 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireExternalWorkerJobsCmd.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireExternalWorkerJobsCmd.java
+@@ -14,6 +14,7 @@ package org.flowable.job.service.impl.cmd;
+ 
+ import java.util.ArrayList;
+ import java.util.Calendar;
++import java.util.Date;
+ import java.util.GregorianCalendar;
+ import java.util.List;
+ import java.util.Map;
+@@ -29,7 +30,6 @@ import org.flowable.job.service.impl.AcquiredExternalWorkerJobImpl;
+ import org.flowable.job.service.impl.ExternalWorkerJobAcquireBuilderImpl;
+ import org.flowable.job.service.impl.persistence.entity.ExternalWorkerJobEntity;
+ import org.flowable.job.service.impl.persistence.entity.ExternalWorkerJobEntityManager;
+-import org.flowable.job.service.impl.persistence.entity.JobInfoEntity;
+ 
+ /**
+  * @author Filip Hrisafov
+@@ -71,30 +71,32 @@ public class AcquireExternalWorkerJobsCmd implements Command<List<AcquiredExtern
+         List<ExternalWorkerJobEntity> jobs = externalWorkerJobEntityManager.findExternalJobsToExecute(builder, numberOfJobs);
+ 
+         int lockTimeInMillis = (int) builder.getLockDuration().abs().toMillis();
++        GregorianCalendar gregorianCalendar = new GregorianCalendar();
++        gregorianCalendar.setTime(jobServiceConfiguration.getClock().getCurrentTime());
++        gregorianCalendar.add(Calendar.MILLISECOND, lockTimeInMillis);
++        Date lockExpirationTime = gregorianCalendar.getTime();
++        String lockOwner = workerId;
++
+         List<AcquiredExternalWorkerJob> acquiredJobs = new ArrayList<>(jobs.size());
+ 
+         for (ExternalWorkerJobEntity job : jobs) {
+-            lockJob(commandContext, job, lockTimeInMillis);
+-            Map<String, Object> variables = null;
+-            if (internalJobManager != null) {
+-                variables = internalJobManager.resolveVariablesForExternalWorkerJob(job);
++            if (externalWorkerJobEntityManager.lockJobAtomically(job, lockOwner, lockExpirationTime)) {
++                job.setLockOwner(lockOwner);
++                job.setLockExpirationTime(lockExpirationTime);
++
++                Map<String, Object> variables = null;
++                if (internalJobManager != null) {
++                    variables = internalJobManager.resolveVariablesForExternalWorkerJob(job);
+ 
+-                if (job.isExclusive()) {
+-                    internalJobManager.lockJobScope(job);
++                    if (job.isExclusive()) {
++                        internalJobManager.lockJobScope(job);
++                    }
+                 }
+-            }
+ 
+-            acquiredJobs.add(new AcquiredExternalWorkerJobImpl(job, variables));
++                acquiredJobs.add(new AcquiredExternalWorkerJobImpl(job, variables));
++            }
+         }
+ 
+         return acquiredJobs;
+     }
+-
+-    protected void lockJob(CommandContext commandContext, JobInfoEntity job, int lockTimeInMillis) {
+-        GregorianCalendar gregorianCalendar = new GregorianCalendar();
+-        gregorianCalendar.setTime(jobServiceConfiguration.getClock().getCurrentTime());
+-        gregorianCalendar.add(Calendar.MILLISECOND, lockTimeInMillis);
+-        job.setLockOwner(workerId);
+-        job.setLockExpirationTime(gregorianCalendar.getTime());
+-    }
+ }
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireJobsCmd.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireJobsCmd.java
+index 24010f16b1..4be230b4a0 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireJobsCmd.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireJobsCmd.java
+@@ -12,7 +12,9 @@
+  */
+ package org.flowable.job.service.impl.cmd;
+ 
++import java.util.ArrayList;
+ import java.util.Calendar;
++import java.util.Date;
+ import java.util.GregorianCalendar;
+ import java.util.List;
+ 
+@@ -46,22 +48,26 @@ public class AcquireJobsCmd implements Command<List<? extends JobInfoEntity>> {
+     }
+ 
+     @Override
++    @SuppressWarnings("unchecked")
+     public List<? extends JobInfoEntity> execute(CommandContext commandContext) {
+         int maxResults = Math.min(remainingCapacity, asyncExecutor.getMaxAsyncJobsDuePerAcquisition());
+         List<String> enabledCategories = asyncExecutor.getJobServiceConfiguration().getEnabledJobCategories();
+         List<? extends JobInfoEntity> jobs = jobEntityManager.findJobsToExecute(enabledCategories, new Page(0, maxResults));
+ 
++        List<JobInfoEntity> acquiredJobs = new ArrayList<>();
++        int lockTimeInMillis = asyncExecutor.getAsyncJobLockTimeInMillis();
++        Date lockExpirationTime = calculateLockExpirationTime(lockTimeInMillis, asyncExecutor.getJobServiceConfiguration()).getTime();
++        String lockOwner = asyncExecutor.getLockOwner();
++
+         for (JobInfoEntity job : jobs) {
+-            lockJob(job, asyncExecutor.getAsyncJobLockTimeInMillis(), asyncExecutor.getJobServiceConfiguration());
++            if (((JobInfoEntityManager<JobInfoEntity>) jobEntityManager).lockJobAtomically(job, lockOwner, lockExpirationTime)) {
++                job.setLockOwner(lockOwner);
++                job.setLockExpirationTime(lockExpirationTime);
++                acquiredJobs.add(job);
++            }
+         }
+ 
+-        return jobs;
+-    }
+-
+-    protected void lockJob(JobInfoEntity job, int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
+-        GregorianCalendar gregorianCalendar = calculateLockExpirationTime(lockTimeInMillis, jobServiceConfiguration);
+-        job.setLockOwner(asyncExecutor.getLockOwner());
+-        job.setLockExpirationTime(gregorianCalendar.getTime());
++        return acquiredJobs;
+     }
+ 
+     protected GregorianCalendar calculateLockExpirationTime(int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireTimerJobsCmd.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireTimerJobsCmd.java
+index aa595e3bd1..a291dc671c 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireTimerJobsCmd.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/AcquireTimerJobsCmd.java
+@@ -12,7 +12,9 @@
+  */
+ package org.flowable.job.service.impl.cmd;
+ 
++import java.util.ArrayList;
+ import java.util.Calendar;
++import java.util.Date;
+ import java.util.GregorianCalendar;
+ import java.util.List;
+ 
+@@ -22,6 +24,7 @@ import org.flowable.common.engine.impl.interceptor.CommandContext;
+ import org.flowable.job.service.JobServiceConfiguration;
+ import org.flowable.job.service.impl.asyncexecutor.AsyncExecutor;
+ import org.flowable.job.service.impl.persistence.entity.TimerJobEntity;
++import org.flowable.job.service.impl.persistence.entity.TimerJobEntityManager;
+ 
+ /**
+  * @author Tijs Rademakers
+@@ -39,25 +42,24 @@ public class AcquireTimerJobsCmd implements Command<List<TimerJobEntity>> {
+     public List<TimerJobEntity> execute(CommandContext commandContext) {
+         JobServiceConfiguration jobServiceConfiguration = asyncExecutor.getJobServiceConfiguration();
+         List<String> enabledCategories = jobServiceConfiguration.getEnabledJobCategories();
+-        List<TimerJobEntity> timerJobs = jobServiceConfiguration.getTimerJobEntityManager()
++        TimerJobEntityManager timerJobEntityManager = jobServiceConfiguration.getTimerJobEntityManager();
++        List<TimerJobEntity> timerJobs = timerJobEntityManager
+             .findJobsToExecute(enabledCategories, new Page(0, asyncExecutor.getMaxTimerJobsPerAcquisition()));
+ 
++        List<TimerJobEntity> acquiredJobs = new ArrayList<>();
++        int lockTimeInMillis = asyncExecutor.getTimerLockTimeInMillis();
++        Date lockExpirationTime = calculateLockExpirationTime(lockTimeInMillis, jobServiceConfiguration).getTime();
++        String lockOwner = asyncExecutor.getLockOwner();
++
+         for (TimerJobEntity job : timerJobs) {
+-            lockJob(commandContext, job, asyncExecutor.getTimerLockTimeInMillis(), jobServiceConfiguration);
++            if (timerJobEntityManager.lockJobAtomically(job, lockOwner, lockExpirationTime)) {
++                job.setLockOwner(lockOwner);
++                job.setLockExpirationTime(lockExpirationTime);
++                acquiredJobs.add(job);
++            }
+         }
+ 
+-        return timerJobs;
+-    }
+-
+-    protected void lockJob(CommandContext commandContext, TimerJobEntity job, int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
+-
+-        // This will use the regular updates flush in the DbSqlSession
+-        // This will trigger an optimistic locking exception when two concurrent executors
+-        // try to lock, as the revision will not match.
+-
+-        GregorianCalendar jobExpirationTime = calculateLockExpirationTime(lockTimeInMillis, jobServiceConfiguration);
+-        job.setLockOwner(asyncExecutor.getLockOwner());
+-        job.setLockExpirationTime(jobExpirationTime.getTime());
++        return acquiredJobs;
+     }
+ 
+     protected GregorianCalendar calculateLockExpirationTime(int lockTimeInMillis, JobServiceConfiguration jobServiceConfiguration) {
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/ExecuteAsyncJobCmd.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/ExecuteAsyncJobCmd.java
+index 37353529d4..84aa5f92e7 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/ExecuteAsyncJobCmd.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/cmd/ExecuteAsyncJobCmd.java
+@@ -13,6 +13,7 @@
+ package org.flowable.job.service.impl.cmd;
+ 
+ import java.io.Serializable;
++import java.util.Date;
+ 
+ import org.flowable.common.engine.api.FlowableIllegalArgumentException;
+ import org.flowable.common.engine.api.delegate.event.FlowableEngineEventType;
+@@ -77,6 +78,16 @@ public class ExecuteAsyncJobCmd implements Command<Object>, Serializable {
+             return null;
+         }
+ 
++        if (job.getLockOwner() == null || job.getLockExpirationTime() == null) {
++            LOGGER.warn("Job {} has no lock owner or lock expiration time set. Skipping execution.", job.getId());
++            return null;
++        }
++
++        if (job.getLockExpirationTime().before(new Date())) {
++            LOGGER.warn("Job {} lock has expired. Lock expiration time: {}. Skipping execution.", job.getId(), job.getLockExpirationTime());
++            return null;
++        }
++
+         if (LOGGER.isDebugEnabled()) {
+             LOGGER.debug("Executing async job {}", job.getId());
+         }
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManager.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManager.java
+index 6b188c148f..6c845be3b6 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManager.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManager.java
+@@ -65,4 +65,6 @@ public interface JobInfoEntityManager <T extends JobInfoEntity> extends EntityMa
+ 
+     void bulkUpdateJobLockWithoutRevisionCheck(List<T> jobEntities, String lockOwner, Date lockExpirationTime);
+ 
++    boolean lockJobAtomically(T job, String lockOwner, Date lockExpirationTime);
++
+ }
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManagerImpl.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManagerImpl.java
+index 46d7507f59..cd30a041cd 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManagerImpl.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/JobInfoEntityManagerImpl.java
+@@ -68,4 +68,9 @@ public abstract class JobInfoEntityManagerImpl<T extends JobInfoEntity, DM exten
+         dataManager.updateJobTenantIdForDeployment(deploymentId, newTenantId);
+     }
+ 
++    @Override
++    public boolean lockJobAtomically(T job, String lockOwner, Date lockExpirationTime) {
++        return dataManager.lockJobAtomically(job.getId(), lockOwner, lockExpirationTime);
++    }
++
+ }
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/JobInfoDataManager.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/JobInfoDataManager.java
+index 57838cfd28..572413cd2f 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/JobInfoDataManager.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/JobInfoDataManager.java
+@@ -33,6 +33,8 @@ public interface JobInfoDataManager<T extends JobInfoEntity> extends DataManager
+ 
+     void bulkUpdateJobLockWithoutRevisionCheck(List<T> jobEntities, String lockOwner, Date lockExpirationTime);
+ 
++    boolean lockJobAtomically(String jobId, String lockOwner, Date lockExpirationTime);
++
+     void resetExpiredJob(String jobId);
+ 
+ }
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisExternalWorkerJobDataManager.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisExternalWorkerJobDataManager.java
+index 149d347425..2bbd512bad 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisExternalWorkerJobDataManager.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisExternalWorkerJobDataManager.java
+@@ -130,6 +130,15 @@ public class MybatisExternalWorkerJobDataManager extends AbstractDataManager<Ext
+         bulkUpdateEntities("updateExternalWorkerJobLocks", params, "externalWorkerJobs", externalWorkerJobs);
+     }
+ 
++    @Override
++    public boolean lockJobAtomically(String jobId, String lockOwner, Date lockExpirationTime) {
++        Map<String, Object> params = new HashMap<>(3);
++        params.put("id", jobId);
++        params.put("lockOwner", lockOwner);
++        params.put("lockExpirationTime", lockExpirationTime);
++        return getDbSqlSession().directUpdate("lockExternalWorkerJobAtomically", params) == 1;
++    }
++
+     @Override
+     public void resetExpiredJob(String jobId) {
+         Map<String, Object> params = new HashMap<>(2);
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisHistoryJobDataManager.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisHistoryJobDataManager.java
+index 5c15c56342..5cda013c36 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisHistoryJobDataManager.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisHistoryJobDataManager.java
+@@ -120,6 +120,15 @@ public class MybatisHistoryJobDataManager extends AbstractDataManager<HistoryJob
+         getDbSqlSession().directUpdate("resetExpiredHistoryJob", params);
+     }
+ 
++    @Override
++    public boolean lockJobAtomically(String jobId, String lockOwner, Date lockExpirationTime) {
++        Map<String, Object> params = new HashMap<>(3);
++        params.put("id", jobId);
++        params.put("lockOwner", lockOwner);
++        params.put("lockExpirationTime", lockExpirationTime);
++        return getDbSqlSession().directUpdate("lockHistoryJobAtomically", params) == 1;
++    }
++
+     @Override
+     protected IdGenerator getIdGenerator() {
+         return jobServiceConfiguration.getIdGenerator();
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisJobDataManager.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisJobDataManager.java
+index 0ba0f37383..9a99d52c04 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisJobDataManager.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisJobDataManager.java
+@@ -149,6 +149,15 @@ public class MybatisJobDataManager extends AbstractDataManager<JobEntity> implem
+         params.put("now", jobServiceConfiguration.getClock().getCurrentTime());
+         getDbSqlSession().directUpdate("resetExpiredJob", params);
+     }
++
++    @Override
++    public boolean lockJobAtomically(String jobId, String lockOwner, Date lockExpirationTime) {
++        Map<String, Object> params = new HashMap<>(3);
++        params.put("id", jobId);
++        params.put("lockOwner", lockOwner);
++        params.put("lockExpirationTime", lockExpirationTime);
++        return getDbSqlSession().directUpdate("lockJobAtomically", params) == 1;
++    }
+     
+     @Override
+     public void deleteJobsByExecutionId(String executionId) {
+diff --git a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisTimerJobDataManager.java b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisTimerJobDataManager.java
+index e1399764a2..095ed88795 100644
+--- a/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisTimerJobDataManager.java
++++ b/modules/flowable-job-service/src/main/java/org/flowable/job/service/impl/persistence/entity/data/impl/MybatisTimerJobDataManager.java
+@@ -195,6 +195,15 @@ public class MybatisTimerJobDataManager extends AbstractDataManager<TimerJobEnti
+         bulkUpdateEntities("updateTimerJobLocks", params, "timerJobs", timerJobEntities);
+     }
+ 
++    @Override
++    public boolean lockJobAtomically(String jobId, String lockOwner, Date lockExpirationTime) {
++        Map<String, Object> params = new HashMap<>(3);
++        params.put("id", jobId);
++        params.put("lockOwner", lockOwner);
++        params.put("lockExpirationTime", lockExpirationTime);
++        return getDbSqlSession().directUpdate("lockTimerJobAtomically", params) == 1;
++    }
++
+     @Override
+     public void bulkDeleteWithoutRevision(List<TimerJobEntity> timerJobEntities) {
+         bulkDeleteEntities("deleteTimerJobs", timerJobEntities);
+diff --git a/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/ExternalWorkerJob.xml b/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/ExternalWorkerJob.xml
+index 84590cb2d3..f3d3fc6265 100755
+--- a/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/ExternalWorkerJob.xml
++++ b/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/ExternalWorkerJob.xml
+@@ -476,6 +476,12 @@
+         </foreach>
+     </update>
+ 
++    <update id="lockExternalWorkerJobAtomically" parameterType="java.util.Map">
++        update ${prefix}ACT_RU_EXTERNAL_JOB
++        set LOCK_OWNER_ = #{lockOwner, jdbcType=NVARCHAR}, LOCK_EXP_TIME_ = #{lockExpirationTime, jdbcType=TIMESTAMP}
++        where ID_ = #{id, jdbcType=NVARCHAR} and LOCK_EXP_TIME_ is null
++    </update>
++
+     <!-- JOB INSERT -->
+ 
+     <insert id="insertExternalWorkerJob" parameterType="org.flowable.job.service.impl.persistence.entity.ExternalWorkerJobEntityImpl">
+diff --git a/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/HistoryJob.xml b/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/HistoryJob.xml
+index c733cf7d21..fd5d374ce9 100755
+--- a/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/HistoryJob.xml
++++ b/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/HistoryJob.xml
+@@ -347,4 +347,10 @@
+         </foreach>
+     </update>
+ 
++    <update id="lockHistoryJobAtomically" parameterType="java.util.Map">
++        update ${prefix}ACT_RU_HISTORY_JOB
++        set LOCK_OWNER_ = #{lockOwner, jdbcType=NVARCHAR}, LOCK_EXP_TIME_ = #{lockExpirationTime, jdbcType=TIMESTAMP}
++        where ID_ = #{id, jdbcType=NVARCHAR} and LOCK_EXP_TIME_ is null
++    </update>
++
+ </mapper>
+diff --git a/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/Job.xml b/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/Job.xml
+index 4d0f07bcd6..5467131fc1 100755
+--- a/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/Job.xml
++++ b/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/Job.xml
+@@ -418,6 +418,12 @@
+         </foreach>
+     </update>
+ 
++    <update id="lockJobAtomically" parameterType="java.util.Map">
++        update ${prefix}ACT_RU_JOB
++        set LOCK_OWNER_ = #{lockOwner, jdbcType=NVARCHAR}, LOCK_EXP_TIME_ = #{lockExpirationTime, jdbcType=TIMESTAMP}
++        where ID_ = #{id, jdbcType=NVARCHAR} and LOCK_EXP_TIME_ is null
++    </update>
++
+     <!-- JOB INSERT -->
+ 
+     <insert id="insertJob" parameterType="org.flowable.job.service.impl.persistence.entity.JobEntityImpl">
+diff --git a/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/TimerJob.xml b/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/TimerJob.xml
+index d4a89627a3..c43d3c2c43 100644
+--- a/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/TimerJob.xml
++++ b/modules/flowable-job-service/src/main/resources/org/flowable/job/service/db/mapping/entity/TimerJob.xml
+@@ -628,6 +628,12 @@
+         </foreach>
+     </update>
+ 
++    <update id="lockTimerJobAtomically" parameterType="java.util.Map">
++        update ${prefix}ACT_RU_TIMER_JOB
++        set LOCK_OWNER_ = #{lockOwner, jdbcType=NVARCHAR}, LOCK_EXP_TIME_ = #{lockExpirationTime, jdbcType=TIMESTAMP}
++        where ID_ = #{id, jdbcType=NVARCHAR} and LOCK_OWNER_ is null
++    </update>
++
+     <!-- See http://stackoverflow.com/questions/4429319/you-cant-specify-target-table-for-update-in-from-clause Tested this on MySQL 5.6: does NOT use a temporary
+         table (so good, performance) -->
+     <update id="updateTimerJobTenantIdForDeployment" databaseId="mysql" parameterType="java.util.Map">

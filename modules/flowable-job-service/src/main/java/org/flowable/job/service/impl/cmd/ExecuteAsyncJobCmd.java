@@ -13,6 +13,7 @@
 package org.flowable.job.service.impl.cmd;
 
 import java.io.Serializable;
+import java.util.Date;
 
 import org.flowable.common.engine.api.FlowableIllegalArgumentException;
 import org.flowable.common.engine.api.delegate.event.FlowableEngineEventType;
@@ -74,6 +75,16 @@ public class ExecuteAsyncJobCmd implements Command<Object>, Serializable {
         if (job == null) {
             LOGGER.debug("Job does not exist anymore and will not be executed. It has most likely been deleted "
                     + "as part of another concurrent part of the process instance.");
+            return null;
+        }
+
+        if (job.getLockOwner() == null || job.getLockExpirationTime() == null) {
+            LOGGER.warn("Job {} has no lock owner or lock expiration time set. Skipping execution.", job.getId());
+            return null;
+        }
+
+        if (job.getLockExpirationTime().before(new Date())) {
+            LOGGER.warn("Job {} lock has expired. Lock expiration time: {}. Skipping execution.", job.getId(), job.getLockExpirationTime());
             return null;
         }
 

@@ -149,6 +149,15 @@ public class MybatisJobDataManager extends AbstractDataManager<JobEntity> implem
         params.put("now", jobServiceConfiguration.getClock().getCurrentTime());
         getDbSqlSession().directUpdate("resetExpiredJob", params);
     }
+
+    @Override
+    public boolean lockJobAtomically(String jobId, String lockOwner, Date lockExpirationTime) {
+        Map<String, Object> params = new HashMap<>(3);
+        params.put("id", jobId);
+        params.put("lockOwner", lockOwner);
+        params.put("lockExpirationTime", lockExpirationTime);
+        return getDbSqlSession().directUpdate("lockJobAtomically", params) == 1;
+    }
     
     @Override
     public void deleteJobsByExecutionId(String executionId) {

@@ -347,4 +347,10 @@
         </foreach>
     </update>
 
+    <update id="lockHistoryJobAtomically" parameterType="java.util.Map">
+        update ${prefix}ACT_RU_HISTORY_JOB
+        set LOCK_OWNER_ = #{lockOwner, jdbcType=NVARCHAR}, LOCK_EXP_TIME_ = #{lockExpirationTime, jdbcType=TIMESTAMP}
+        where ID_ = #{id, jdbcType=NVARCHAR} and LOCK_EXP_TIME_ is null
+    </update>
+
 </mapper>

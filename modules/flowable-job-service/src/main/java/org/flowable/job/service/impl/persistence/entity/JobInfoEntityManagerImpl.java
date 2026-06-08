@@ -68,4 +68,9 @@ public abstract class JobInfoEntityManagerImpl<T extends JobInfoEntity, DM exten
         dataManager.updateJobTenantIdForDeployment(deploymentId, newTenantId);
     }
 
+    @Override
+    public boolean lockJobAtomically(T job, String lockOwner, Date lockExpirationTime) {
+        return dataManager.lockJobAtomically(job.getId(), lockOwner, lockExpirationTime);
+    }
+
 }
